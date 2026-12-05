@@ -1,3 +1,10 @@
+#ifdef TWAIN_BENCHMARK_PROFILE_HEADER
+#include TWAIN_BENCHMARK_PROFILE_HEADER
+#ifndef TWAIN_BENCHMARK_RESULT
+#error "The benchmark profile header must define TWAIN_BENCHMARK_RESULT"
+#endif
+#endif
+
 #include "twain.hpp"
 
 #include <benchmark/benchmark.h>
@@ -15,8 +22,36 @@
 namespace
 {
     enum class path { msb_offset, single_bit_offset, multiple_bit_offset, unequal_lengths };
+    enum class method { msb, single_bit, multi_bits, bitwise, logical };
 
-    template <typename T, path Path>
+    constexpr jrmwng::twain::benchmark baseline_benchmark{0.f, 1.f, 2.f, 3.f, 4.f};
+
+#ifndef TWAIN_BENCHMARK_RESULT
+    static_assert(
+        jrmwng::twain::default_benchmark<int>.msb_duration == baseline_benchmark.msb_duration
+        && jrmwng::twain::default_benchmark<int>.single_bit_duration == baseline_benchmark.single_bit_duration
+        && jrmwng::twain::default_benchmark<int>.multi_bits_duration == baseline_benchmark.multi_bits_duration
+        && jrmwng::twain::default_benchmark<int>.bitwise_duration == baseline_benchmark.bitwise_duration
+        && jrmwng::twain::default_benchmark<int>.logical_duration == baseline_benchmark.logical_duration,
+        "Update the dispatch comparison baseline to match the unprofiled default");
+#endif
+
+    template <method Method>
+    consteval jrmwng::twain::benchmark force_method()
+    {
+        if constexpr (Method == method::msb)
+            return baseline_benchmark;
+        else if constexpr (Method == method::single_bit)
+            return {1.f, 0.f, 2.f, 3.f, 4.f};
+        else if constexpr (Method == method::multi_bits)
+            return {2.f, 2.f, 0.f, 3.f, 4.f};
+        else if constexpr (Method == method::bitwise)
+            return {2.f, 2.f, 2.f, 0.f, 1.f};
+        else
+            return {2.f, 2.f, 2.f, 1.f, 0.f};
+    }
+
+    template <typename T, path Path, bool Holdout = false>
     struct intervals
     {
         using bits = typename decltype(jrmwng::twain::make_strong_uint(T{}))::value_type;
@@ -24,9 +59,9 @@ namespace
 
         static constexpr bits base = [] {
             if constexpr (std::floating_point<T>)
-                return std::bit_cast<bits>(T{1});
+                return std::bit_cast<bits>(Holdout ? T{4} : T{1});
             else
-                return bits{0};
+                return bits{Holdout ? 48 : 0};
         }();
         static constexpr bits offset = [] {
             if constexpr (Path == path::msb_offset)
@@ -46,6 +81,11 @@ namespace
         static constexpr T lower1 = std::min(second0, second1);
         static constexpr T upper1 = std::max(second0, second1);
         using test = jrmwng::twain::between<T, lower0, upper0, lower1, upper1>;
+        template <method Method>
+        using forced_test = jrmwng::twain::between<
+            T, lower0, upper0, lower1, upper1, force_method<Method>()>;
+        using baseline_test = jrmwng::twain::between<
+            T, lower0, upper0, lower1, upper1, baseline_benchmark>;
 
         static constexpr auto plan = test::plan_equal_length_pair();
         static_assert((Path == path::unequal_lengths) == !plan.has_value());
@@ -58,12 +98,12 @@ namespace
 
     constexpr std::size_t sample_count = 4096;
 
-    template <typename T, path Path>
+    template <typename T, path Path, bool Holdout = false>
     auto make_samples()
     {
-        using ranges = intervals<T, Path>;
+        using ranges = intervals<T, Path, Holdout>;
         using bits = typename ranges::bits;
-        std::mt19937_64 random_engine{0};
+        std::mt19937_64 random_engine{Holdout ? 1u : 0u};
         std::array<T, 60> candidates{};
         std::size_t index = 0;
         for (T boundary : {ranges::lower0, ranges::upper0, ranges::lower1, ranges::upper1})
@@ -100,22 +140,22 @@ namespace
         return samples;
     }
 
-    template <typename T, path Path>
+    template <typename T, path Path, bool Holdout = false>
     bool scalar_test(T value)
     {
-        using ranges = intervals<T, Path>;
+        using ranges = intervals<T, Path, Holdout>;
         return (ranges::lower0 <= value && value <= ranges::upper0)
             || (ranges::lower1 <= value && value <= ranges::upper1);
     }
 
-    template <typename T, path Path>
-    void dual_interval(benchmark::State &state)
+    template <typename T, path Path, typename Test, bool Holdout = false>
+    void run_dual_interval(benchmark::State &state)
     {
-        constexpr typename intervals<T, Path>::test test;
-        auto const samples = make_samples<T, Path>();
+        constexpr Test test;
+        auto const samples = make_samples<T, Path, Holdout>();
         for (auto value : samples)
         {
-            if (test.template operator()<unsigned>(value) != static_cast<unsigned>(scalar_test<T, Path>(value)))
+            if (test.template operator()<unsigned>(value) != static_cast<unsigned>(scalar_test<T, Path, Holdout>(value)))
             {
                 state.SkipWithError("dual interval result differs from scalar comparison");
                 return;
@@ -134,6 +174,59 @@ namespace
     }
 
     template <typename T, path Path>
+    void dual_interval(benchmark::State &state)
+    {
+        run_dual_interval<T, Path, typename intervals<T, Path>::test>(state);
+    }
+
+    template <typename T, path Path, method Method>
+    void profile_candidate(benchmark::State &state)
+    {
+        run_dual_interval<T, Path, typename intervals<T, Path>::template forced_test<Method>>(state);
+    }
+
+#ifdef TWAIN_BENCHMARK_PROFILE_HEADER
+    template <typename T, path Path, jrmwng::twain::benchmark R>
+    consteval char const *selected_method()
+    {
+        constexpr auto plan = intervals<T, Path, true>::plan;
+        if constexpr (plan && R.equal_length_wins_unequal_length())
+        {
+            if constexpr (std::has_single_bit(plan->offset.m_value) && R.single_bit_wins_multi_bits())
+            {
+                if constexpr ((plan->offset << 1) == typename intervals<T, Path, true>::test::Tuint{}
+                    && R.msb_wins_single_bit())
+                    return "msb";
+                else
+                    return "single_bit";
+            }
+            else
+                return "multi_bits";
+        }
+        else if constexpr (R.bitwise_wins_logical())
+            return "bitwise";
+        else
+            return "logical";
+    }
+
+    template <typename T, path Path, bool Profiled>
+    void dispatch_comparison(benchmark::State &state)
+    {
+        using ranges = intervals<T, Path, true>;
+        if constexpr (Profiled)
+        {
+            state.SetLabel(selected_method<T, Path, jrmwng::twain::default_benchmark<T>>());
+            run_dual_interval<T, Path, typename ranges::test, true>(state);
+        }
+        else
+        {
+            state.SetLabel(selected_method<T, Path, baseline_benchmark>());
+            run_dual_interval<T, Path, typename ranges::baseline_test, true>(state);
+        }
+    }
+#endif
+
+    template <typename T, path Path>
     void scalar_comparison(benchmark::State &state)
     {
         auto const samples = make_samples<T, Path>();
@@ -148,6 +241,7 @@ namespace
         }
     }
 
+#ifndef TWAIN_PROFILE_GENERATION_ONLY
 #define BENCHMARK_TYPE_PATH(T, P) \
     BENCHMARK_TEMPLATE(dual_interval, T, path::P); \
     BENCHMARK_TEMPLATE(scalar_comparison, T, path::P)
@@ -168,7 +262,55 @@ namespace
     BENCHMARK_TYPE(std::uint64_t);
     BENCHMARK_TYPE(float);
     BENCHMARK_TYPE(double);
+#endif
 
+#define PROFILE_TYPE(T, NAME) \
+    BENCHMARK_TEMPLATE(profile_candidate, T, path::msb_offset, method::msb)->Name("twain/profile/" NAME "/msb"); \
+    BENCHMARK_TEMPLATE(profile_candidate, T, path::single_bit_offset, method::single_bit)->Name("twain/profile/" NAME "/single_bit"); \
+    BENCHMARK_TEMPLATE(profile_candidate, T, path::multiple_bit_offset, method::multi_bits)->Name("twain/profile/" NAME "/multi_bits"); \
+    BENCHMARK_TEMPLATE(profile_candidate, T, path::unequal_lengths, method::bitwise)->Name("twain/profile/" NAME "/bitwise"); \
+    BENCHMARK_TEMPLATE(profile_candidate, T, path::unequal_lengths, method::logical)->Name("twain/profile/" NAME "/logical")
+
+    PROFILE_TYPE(std::int8_t, "int8");
+    PROFILE_TYPE(std::uint8_t, "uint8");
+    PROFILE_TYPE(std::int16_t, "int16");
+    PROFILE_TYPE(std::uint16_t, "uint16");
+    PROFILE_TYPE(std::int32_t, "int32");
+    PROFILE_TYPE(std::uint32_t, "uint32");
+    PROFILE_TYPE(std::int64_t, "int64");
+    PROFILE_TYPE(std::uint64_t, "uint64");
+    PROFILE_TYPE(float, "float");
+    PROFILE_TYPE(double, "double");
+
+#ifdef TWAIN_BENCHMARK_PROFILE_HEADER
+#define DISPATCH_PATH(T, NAME, P) \
+    BENCHMARK_TEMPLATE(dispatch_comparison, T, path::P, false)->Name("twain/dispatch/" NAME "/" #P "/baseline"); \
+    BENCHMARK_TEMPLATE(dispatch_comparison, T, path::P, true)->Name("twain/dispatch/" NAME "/" #P "/profile")
+
+#define DISPATCH_TYPE(T, NAME) \
+    DISPATCH_PATH(T, NAME, msb_offset); \
+    DISPATCH_PATH(T, NAME, single_bit_offset); \
+    DISPATCH_PATH(T, NAME, multiple_bit_offset); \
+    DISPATCH_PATH(T, NAME, unequal_lengths)
+
+    DISPATCH_TYPE(std::int8_t, "int8");
+    DISPATCH_TYPE(std::uint8_t, "uint8");
+    DISPATCH_TYPE(std::int16_t, "int16");
+    DISPATCH_TYPE(std::uint16_t, "uint16");
+    DISPATCH_TYPE(std::int32_t, "int32");
+    DISPATCH_TYPE(std::uint32_t, "uint32");
+    DISPATCH_TYPE(std::int64_t, "int64");
+    DISPATCH_TYPE(std::uint64_t, "uint64");
+    DISPATCH_TYPE(float, "float");
+    DISPATCH_TYPE(double, "double");
+
+#undef DISPATCH_TYPE
+#undef DISPATCH_PATH
+#endif
+
+#undef PROFILE_TYPE
+#ifndef TWAIN_PROFILE_GENERATION_ONLY
 #undef BENCHMARK_TYPE
 #undef BENCHMARK_TYPE_PATH
+#endif
 }
