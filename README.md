@@ -68,7 +68,7 @@ automatic Release profiling still requires Google Benchmark. Disable it with
 should be collected from Release builds; additional options are available
 via `twain_benchmarks --help`.
 
-The benchmarks compare each dual-interval path (MSB offset, single-bit offset,
+The non-profile benchmarks compare each dual-interval path (MSB offset, single-bit offset,
 multiple-bit offset, and unequal-length fallback) with scalar comparisons for
 signed and unsigned 8-, 16-, 32-, and 64-bit integers, `float`, and `double`.
 Each pair uses identical, reproducibly sampled inputs, including boundary
@@ -140,9 +140,13 @@ Workload includes the frequency and order of inputs matching each interval,
 as well as interval bounds and argument count. These affect, for example,
 whether the logical branch can skip the second interval and how well branches
 are predicted. A compile-time profile cannot automatically adapt when runtime
-inputs change. The supplied benchmark uses a fixed mixed sample; for different
-known workloads, measure representative inputs and pass the appropriate
-`benchmark` as the `R` template argument.
+inputs change. Profile candidates use the same reproducible sequence of 65,536
+samples, uniformly selecting one representative value from each of five
+regions: below both intervals, inside the lower interval, between intervals,
+inside the upper interval, and above both intervals. The sequence repeats in
+the timed loop; it does not guarantee a particular branch-misprediction rate.
+For different known workloads, measure representative inputs and pass the
+appropriate `benchmark` as the `R` template argument.
 
 ### Compare profile dispatch with the default
 

@@ -18,6 +18,7 @@
 #include <limits>
 #include <random>
 #include <type_traits>
+#include <vector>
 
 namespace
 {
@@ -97,6 +98,7 @@ namespace
     };
 
     constexpr std::size_t sample_count = 4096;
+    constexpr std::size_t profile_sample_count = 65536;
 
     template <typename T, path Path, bool Holdout = false>
     auto make_samples()
@@ -140,6 +142,34 @@ namespace
         return samples;
     }
 
+    template <typename T, path Path>
+    auto make_profile_samples()
+    {
+        using ranges = intervals<T, Path>;
+        constexpr bool first_is_lower = ranges::lower0 < ranges::lower1;
+        constexpr T lower0 = first_is_lower ? ranges::lower0 : ranges::lower1;
+        constexpr T upper0 = first_is_lower ? ranges::upper0 : ranges::upper1;
+        constexpr T lower1 = first_is_lower ? ranges::lower1 : ranges::lower0;
+        constexpr T upper1 = first_is_lower ? ranges::upper1 : ranges::upper0;
+        constexpr std::array choices{
+            jrmwng::twain::nextafter(lower0, std::numeric_limits<T>::lowest()),
+            lower0,
+            jrmwng::twain::nextafter(upper0, lower1),
+            lower1,
+            jrmwng::twain::nextafter(upper1, std::numeric_limits<T>::max())
+        };
+        static_assert(choices[0] < lower0 && choices[1] >= lower0 && choices[1] < upper0
+            && choices[2] > upper0 && choices[2] < lower1
+            && choices[3] >= lower1 && choices[3] < upper1 && choices[4] > upper1);
+
+        std::mt19937_64 random_engine{0u};
+        std::uniform_int_distribution<std::size_t> choice(0, choices.size() - 1);
+        std::vector<T> samples(profile_sample_count);
+        for (auto &value : samples)
+            value = choices[choice(random_engine)];
+        return samples;
+    }
+
     template <typename T, path Path, bool Holdout = false>
     bool scalar_test(T value)
     {
@@ -148,11 +178,16 @@ namespace
             || (ranges::lower1 <= value && value <= ranges::upper1);
     }
 
-    template <typename T, path Path, typename Test, bool Holdout = false>
+    template <typename T, path Path, typename Test, bool Holdout = false, bool Profile = false>
     void run_dual_interval(benchmark::State &state)
     {
         constexpr Test test;
-        auto const samples = make_samples<T, Path, Holdout>();
+        auto const samples = [] {
+            if constexpr (Profile)
+                return make_profile_samples<T, Path>();
+            else
+                return make_samples<T, Path, Holdout>();
+        }();
         for (auto value : samples)
         {
             if (test.template operator()<unsigned>(value) != static_cast<unsigned>(scalar_test<T, Path, Holdout>(value)))
@@ -162,14 +197,17 @@ namespace
             }
         }
 
+        auto const *const values = samples.data();
+        constexpr std::size_t count = Profile ? profile_sample_count : sample_count;
         std::size_t index = 0;
         for (auto _ : state)
         {
-            auto value = samples[index];
-            benchmark::DoNotOptimize(value);
+            // Keep the sampled load observable, including for floating-point inputs.
+            benchmark::DoNotOptimize(index);
+            auto value = values[index];
             auto result = test.template operator()<unsigned>(value);
             benchmark::DoNotOptimize(result);
-            index = (index + 1) % sample_count;
+            index = (index + 1) % count;
         }
     }
 
@@ -182,7 +220,7 @@ namespace
     template <typename T, path Path, method Method>
     void profile_candidate(benchmark::State &state)
     {
-        run_dual_interval<T, Path, typename intervals<T, Path>::template forced_test<Method>>(state);
+        run_dual_interval<T, Path, typename intervals<T, Path>::template forced_test<Method>, false, true>(state);
     }
 
 #ifdef TWAIN_BENCHMARK_PROFILE_HEADER
@@ -233,8 +271,8 @@ namespace
         std::size_t index = 0;
         for (auto _ : state)
         {
+            benchmark::DoNotOptimize(index);
             auto value = samples[index];
-            benchmark::DoNotOptimize(value);
             auto result = scalar_test<T, Path>(value);
             benchmark::DoNotOptimize(result);
             index = (index + 1) % sample_count;
