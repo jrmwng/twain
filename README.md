@@ -71,6 +71,10 @@ via `twain_benchmarks --help`.
 The non-profile benchmarks compare each dual-interval path (MSB offset, single-bit offset,
 multiple-bit offset, and unequal-length fallback) with scalar comparisons for
 signed and unsigned 8-, 16-, 32-, and 64-bit integers, `float`, and `double`.
+They also measure `between::operator()` with one value, 2/3/4 values loaded from
+separate arrays, and 4/8/16/32 values loaded from contiguous arrays. These
+benchmarks are named `twain/batch/<type>/<path>/<layout>/<count>`; batched cases
+report both time per call and processed values per second.
 Each pair uses identical, reproducibly sampled inputs, including boundary
 neighbors, interval interiors, and random bit patterns; floating-point inputs
 also include signed zero, infinities, and NaN. Floating-point interval bounds

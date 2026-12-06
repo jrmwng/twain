@@ -279,27 +279,151 @@ namespace
         }
     }
 
+    template <typename T, path Path, std::size_t N, std::size_t... Is>
+    std::uint64_t scalar_results(
+        std::array<std::array<T, sample_count>, N> const &samples,
+        std::size_t index,
+        std::index_sequence<Is...>)
+    {
+        return (std::uint64_t{}
+            | ... | (static_cast<std::uint64_t>(scalar_test<T, Path>(samples[Is][index])) << Is));
+    }
+
+    template <typename T, path Path, std::size_t N, std::size_t... Is>
+    std::uint64_t scalar_results(std::array<T, N> const &values, std::index_sequence<Is...>)
+    {
+        return (std::uint64_t{}
+            | ... | (static_cast<std::uint64_t>(scalar_test<T, Path>(values[Is])) << Is));
+    }
+
+    template <typename T, path Path, std::size_t N, std::size_t... Is>
+    std::uint64_t evaluate_locations(
+        typename intervals<T, Path>::test const &test,
+        std::array<std::array<T, sample_count>, N> const &samples,
+        std::size_t index,
+        std::index_sequence<Is...>)
+    {
+        return test.template operator()<std::uint64_t>(samples[Is][index]...);
+    }
+
+    template <typename T, path Path, std::size_t N>
+    void separate_locations(benchmark::State &state)
+    {
+        using test = typename intervals<T, Path>::test;
+        constexpr test interval_test;
+        constexpr auto indices = std::make_index_sequence<N>{};
+        auto const base = make_samples<T, Path>();
+        std::array<std::array<T, sample_count>, N> samples{};
+        for (std::size_t location = 0; location < N; ++location)
+            for (std::size_t index = 0; index < sample_count; ++index)
+                samples[location][index] = base[(index + location * (sample_count / N)) % sample_count];
+
+        for (std::size_t index = 0; index < sample_count; ++index)
+        {
+            if (evaluate_locations<T, Path>(interval_test, samples, index, indices)
+                != scalar_results<T, Path>(samples, index, indices))
+            {
+                state.SkipWithError("multi-location result differs from scalar comparisons");
+                return;
+            }
+        }
+
+        std::size_t index = 0;
+        for (auto _ : state)
+        {
+            benchmark::DoNotOptimize(index);
+            auto result = evaluate_locations<T, Path>(interval_test, samples, index, indices);
+            benchmark::DoNotOptimize(result);
+            index = (index + 1) % sample_count;
+        }
+        state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(N));
+    }
+
+    template <typename T, path Path, std::size_t N>
+    void contiguous_values(benchmark::State &state)
+    {
+        using test = typename intervals<T, Path>::test;
+        constexpr test interval_test;
+        constexpr auto indices = std::make_index_sequence<N>{};
+        auto const samples = make_samples<T, Path>();
+        std::array<std::array<T, N>, sample_count / N> batches{};
+        for (std::size_t batch = 0; batch < batches.size(); ++batch)
+            for (std::size_t index = 0; index < N; ++index)
+                batches[batch][index] = samples[batch * N + index];
+
+        for (auto const &values : batches)
+        {
+            if (interval_test.template operator()<std::uint64_t>(values)
+                != scalar_results<T, Path>(values, indices))
+            {
+                state.SkipWithError("contiguous multi-value result differs from scalar comparisons");
+                return;
+            }
+        }
+
+        std::size_t index = 0;
+        for (auto _ : state)
+        {
+            benchmark::DoNotOptimize(index);
+            auto result = interval_test.template operator()<std::uint64_t>(batches[index]);
+            benchmark::DoNotOptimize(result);
+            index = (index + 1) % batches.size();
+        }
+        state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(N));
+    }
+
 #ifndef TWAIN_PROFILE_GENERATION_ONLY
-#define BENCHMARK_TYPE_PATH(T, P) \
-    BENCHMARK_TEMPLATE(dual_interval, T, path::P); \
-    BENCHMARK_TEMPLATE(scalar_comparison, T, path::P)
+#define BENCHMARK_TYPE_PATH(T, NAME, P) \
+    BENCHMARK_TEMPLATE(dual_interval, T, path::P)->Name("twain/batch/" NAME "/" #P "/single"); \
+    BENCHMARK_TEMPLATE(scalar_comparison, T, path::P)->Name("twain/scalar/" NAME "/" #P "/single"); \
+    BENCHMARK_TEMPLATE(separate_locations, T, path::P, 2)->Name("twain/batch/" NAME "/" #P "/locations/2"); \
+    BENCHMARK_TEMPLATE(separate_locations, T, path::P, 3)->Name("twain/batch/" NAME "/" #P "/locations/3"); \
+    BENCHMARK_TEMPLATE(separate_locations, T, path::P, 4)->Name("twain/batch/" NAME "/" #P "/locations/4"); \
+    BENCHMARK_TEMPLATE(contiguous_values, T, path::P, 4)->Name("twain/batch/" NAME "/" #P "/contiguous/4"); \
+    BENCHMARK_TEMPLATE(contiguous_values, T, path::P, 8)->Name("twain/batch/" NAME "/" #P "/contiguous/8"); \
+    BENCHMARK_TEMPLATE(contiguous_values, T, path::P, 16)->Name("twain/batch/" NAME "/" #P "/contiguous/16"); \
+    BENCHMARK_TEMPLATE(contiguous_values, T, path::P, 32)->Name("twain/batch/" NAME "/" #P "/contiguous/32")
 
-#define BENCHMARK_TYPE(T) \
-    BENCHMARK_TYPE_PATH(T, msb_offset); \
-    BENCHMARK_TYPE_PATH(T, single_bit_offset); \
-    BENCHMARK_TYPE_PATH(T, multiple_bit_offset); \
-    BENCHMARK_TYPE_PATH(T, unequal_lengths)
-
-    BENCHMARK_TYPE(std::int8_t);
-    BENCHMARK_TYPE(std::uint8_t);
-    BENCHMARK_TYPE(std::int16_t);
-    BENCHMARK_TYPE(std::uint16_t);
-    BENCHMARK_TYPE(std::int32_t);
-    BENCHMARK_TYPE(std::uint32_t);
-    BENCHMARK_TYPE(std::int64_t);
-    BENCHMARK_TYPE(std::uint64_t);
-    BENCHMARK_TYPE(float);
-    BENCHMARK_TYPE(double);
+    BENCHMARK_TYPE_PATH(std::int8_t, "int8", msb_offset);
+    BENCHMARK_TYPE_PATH(std::int8_t, "int8", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int8_t, "int8", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int8_t, "int8", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::uint8_t, "uint8", msb_offset);
+    BENCHMARK_TYPE_PATH(std::uint8_t, "uint8", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint8_t, "uint8", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint8_t, "uint8", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::int16_t, "int16", msb_offset);
+    BENCHMARK_TYPE_PATH(std::int16_t, "int16", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int16_t, "int16", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int16_t, "int16", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::uint16_t, "uint16", msb_offset);
+    BENCHMARK_TYPE_PATH(std::uint16_t, "uint16", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint16_t, "uint16", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint16_t, "uint16", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::int32_t, "int32", msb_offset);
+    BENCHMARK_TYPE_PATH(std::int32_t, "int32", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int32_t, "int32", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int32_t, "int32", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::uint32_t, "uint32", msb_offset);
+    BENCHMARK_TYPE_PATH(std::uint32_t, "uint32", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint32_t, "uint32", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint32_t, "uint32", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::int64_t, "int64", msb_offset);
+    BENCHMARK_TYPE_PATH(std::int64_t, "int64", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int64_t, "int64", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::int64_t, "int64", unequal_lengths);
+    BENCHMARK_TYPE_PATH(std::uint64_t, "uint64", msb_offset);
+    BENCHMARK_TYPE_PATH(std::uint64_t, "uint64", single_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint64_t, "uint64", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(std::uint64_t, "uint64", unequal_lengths);
+    BENCHMARK_TYPE_PATH(float, "float", msb_offset);
+    BENCHMARK_TYPE_PATH(float, "float", single_bit_offset);
+    BENCHMARK_TYPE_PATH(float, "float", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(float, "float", unequal_lengths);
+    BENCHMARK_TYPE_PATH(double, "double", msb_offset);
+    BENCHMARK_TYPE_PATH(double, "double", single_bit_offset);
+    BENCHMARK_TYPE_PATH(double, "double", multiple_bit_offset);
+    BENCHMARK_TYPE_PATH(double, "double", unequal_lengths);
 #endif
 
 #define PROFILE_TYPE(T, NAME) \
@@ -348,7 +472,6 @@ namespace
 
 #undef PROFILE_TYPE
 #ifndef TWAIN_PROFILE_GENERATION_ONLY
-#undef BENCHMARK_TYPE
 #undef BENCHMARK_TYPE_PATH
 #endif
 }
