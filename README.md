@@ -1,171 +1,107 @@
 # Twain
 
-A header-only C++23 dual-interval test. CMake exposes the `twain::twain`
-interface target.
+Twain is a header-only C++23 library that tests values against two disjoint,
+compile-time intervals. It packs the results for multiple inputs into a bit
+mask. CMake provides the `twain::twain` interface target.
 
-## Build and test
+## Example
 
-Google Test and Google Benchmark must be installed for the selected compiler
-and runtime. Automatic Release profiling also requires Python 3. Point CMake
-at the package installation prefixes with `CMAKE_PREFIX_PATH` or set `GTest_DIR`
-and `benchmark_DIR` to their package directories.
+```cpp
+#include <twain.hpp>
 
-For the installed MSVC-compatible Release libraries, from PowerShell:
+#include <array>
+#include <cstdint>
+#include <numeric>
 
-```powershell
-cmake -S . -B build\msvc -G "Visual Studio 18 2026" -A x64 -DCMAKE_PREFIX_PATH="F:\libs\googletest\1.18.0;F:\libs\benchmark\1.9.5"
-cmake --build build\msvc --config Release
-ctest --test-dir build\msvc -C Release --output-on-failure
-.\build\msvc\Release\twain_benchmarks.exe
+constexpr auto values = [] {
+    std::array<int, 64> result{};
+    std::iota(result.begin(), result.end(), 0);
+    return result;
+}();
+
+constexpr jrmwng::twain::between_inclusive<int, 3, 5, 60, 63> inclusive;
+constexpr jrmwng::twain::between_range    <int, 3, 5, 60, 63> half_open;
+constexpr jrmwng::twain::between_exclusive<int, 3, 5, 60, 63> exclusive;
+
+constexpr std::uint64_t inclusive_mask = inclusive(values);
+constexpr std::uint64_t half_open_mask = half_open(values);
+constexpr std::uint64_t exclusive_mask = exclusive(values);
+static_assert(inclusive_mask == UINT64_C(0xf000000000000038));
+static_assert(half_open_mask == UINT64_C(0x7000000000000018));
+static_assert(exclusive_mask == UINT64_C(0x6000000000000010));
 ```
 
-For Clang 23 targeting MSVC, run from a Visual Studio x64 developer prompt
-with Ninja available, using the same MSVC-compatible Release libraries:
+Bit `i` of the result is set when the corresponding input is in either
+inclusive interval. Calls return a deferred result containing the inputs;
+convert it to an integer mask with enough value bits for every input.
+Using `auto` retains the deferred result rather than producing a mask.
+`between_range` and `between_exclusive` provide half-open and exclusive
+interval variants.
 
-If configuring from VS Code, close all VS Code instances and launch `code .`
-from an **x64 Native Tools Command Prompt for VS 2026** in the project
-directory. Check that `VSCMD_ARG_TGT_ARCH` is `x64` in the inherited
-environment. An x86 developer environment can cause an undefined
-`mainCRTStartup` error when Clang targets x64.
+## Implementations
 
-```powershell
-cmake -S . -B build\clang -G Ninja -DCMAKE_CXX_COMPILER=F:\LLVM\bin\clang++.exe -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="F:\libs\googletest\1.18.0;F:\libs\benchmark\1.9.5"
-cmake --build build\clang
-ctest --test-dir build\clang --output-on-failure
-.\build\clang\twain_benchmarks.exe
+The interval bounds and selected strategy are resolved at compile time. Equal
+lengths below refer to the distance between interval endpoints in their
+unsigned bit representations.
+
+| Case | Strategy | Core operations per value* |
+| --- | --- | --- |
+| Equal lengths, offset is the most-significant bit | MSB offset | 1 shift, 1 subtract, 1 comparison |
+| Equal lengths, offset is another single bit | Single-bit offset | 1 subtract, 1 bitwise AND, 1 comparison |
+| Equal lengths, offset has multiple bits | Multi-bit offset | 2 subtracts, 1 minimum, 1 comparison |
+| Otherwise | Bitwise fallback | 4 comparisons, 2 ANDs, 1 OR |
+| Otherwise | Logical fallback | 2–4 comparisons with short-circuit logic |
+
+*These are source-level operation counts, excluding the common work to pack
+results into the output mask. They are not exact machine-instruction counts:
+constant folding and instruction selection vary by compiler and target.
+Inspect optimized assembly and benchmark on the target machine for actual
+instruction counts and performance.
+
+The `benchmark` template argument chooses among applicable strategies. By
+default, fixed relative costs prefer the specialized equal-length paths and
+the bitwise fallback. In Release builds, CMake can measure representative
+workloads and generate a profile to guide this choice; the profile is a
+compile-time heuristic, not a guarantee of application performance.
+
+## Build, test, and benchmark
+
+The default top-level build enables tests, benchmarks, and Release profiling.
+Install Google Test and Google Benchmark for the selected compiler and runtime;
+Python 3 is also needed for automatic profiling. Then configure and build:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
-For GCC 16 (for example MSYS2 UCRT64), use Ninja in a UCRT64 environment and
-provide packages built with the same GCC toolchain. The `.lib` files above use
-the MSVC ABI and cannot be linked with MinGW GCC:
+If packages are installed outside the default search paths, set
+`CMAKE_PREFIX_PATH` when configuring. To skip automatic profiling, configure
+with `-DTWAIN_AUTO_PROFILE=OFF`. Tests and benchmarks can be disabled with
+`-DTWAIN_BUILD_TESTS=OFF` and `-DTWAIN_BUILD_BENCHMARKS=OFF`, respectively.
 
-```powershell
-cmake -S . -B build\gcc -G Ninja -DCMAKE_CXX_COMPILER=F:\msys64\ucrt64\bin\g++.exe -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="<gcc-gtest-prefix>;<gcc-benchmark-prefix>"
-cmake --build build\gcc
-ctest --test-dir build\gcc --output-on-failure
-.\build\gcc\twain_benchmarks.exe
+The benchmark executable compares the specialized paths with scalar
+comparisons, and measures calls with separate or contiguous inputs. Run it
+with `--benchmark_repetitions=5` for repeated measurements. To compare profile
+dispatch with the default:
+
+```sh
+twain_benchmarks --benchmark_filter='^twain/dispatch/' \
+  --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
 ```
 
-For example, the locally available sources can be built with UCRT64 GCC in a
-PowerShell session with `F:\msys64\ucrt64\bin` on `PATH`:
-
-```powershell
-$prefix = Join-Path (Get-Location) 'build\gcc-deps'
-cmake -S C:\GitHub\googletest-1.18.0 -B build\gcc-gtest -G Ninja -DCMAKE_CXX_COMPILER=F:\msys64\ucrt64\bin\g++.exe -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$prefix"
-cmake --build build\gcc-gtest
-cmake --install build\gcc-gtest
-cmake -S C:\GitHub\benchmark-1.9.5 -B build\gcc-benchmark -G Ninja -DCMAKE_CXX_COMPILER=F:\msys64\ucrt64\bin\g++.exe -DCMAKE_BUILD_TYPE=Release -DBENCHMARK_ENABLE_TESTING=OFF "-DCMAKE_INSTALL_PREFIX=$prefix"
-cmake --build build\gcc-benchmark
-cmake --install build\gcc-benchmark
-```
-
-Use `$prefix` as `CMAKE_PREFIX_PATH` in the GCC configure command above.
-
-Use `-DBUILD_TESTING=OFF` or `-DTWAIN_BUILD_TESTS=OFF` to skip Google Test.
-Use `-DTWAIN_BUILD_BENCHMARKS=OFF` to skip the benchmark executables;
-automatic Release profiling still requires Google Benchmark. Disable it with
-`-DTWAIN_AUTO_PROFILE=OFF` to build without that dependency. Benchmark timings
-should be collected from Release builds; additional options are available
-via `twain_benchmarks --help`.
-
-The non-profile benchmarks compare each dual-interval path (MSB offset, single-bit offset,
-multiple-bit offset, and unequal-length fallback) with scalar comparisons for
-signed and unsigned 8-, 16-, 32-, and 64-bit integers, `float`, and `double`.
-They also measure `between::operator()` with one value, 2/3/4 values loaded from
-separate arrays, and 4/8/16/32 values loaded from contiguous arrays. These
-benchmarks are named `twain/batch/<type>/<path>/<layout>/<count>`; batched cases
-report both time per call and processed values per second.
-Each pair uses identical, reproducibly sampled inputs, including boundary
-neighbors, interval interiors, and random bit patterns; floating-point inputs
-also include signed zero, infinities, and NaN. Floating-point interval bounds
-are chosen by their representations to exercise the same paths as integers.
-Sampling and result verification happen outside the timed loop. Use, for
-example, `twain_benchmarks --benchmark_repetitions=5` to collect repeated
-measurements; inspect optimized assembly when comparing instruction counts.
-
-## Automatic benchmark profile
-
-When configuring a Release build, CMake builds and runs a separate, unprofiled
-benchmark executable and generates a profile header. Linking `twain::twain`
-automatically applies the profile to every translation unit using that target:
+Link the CMake target to use Twain in another project:
 
 ```cmake
 add_subdirectory(path/to/twain)
 target_link_libraries(my_target PRIVATE twain::twain)
 ```
 
-For single-configuration generators, set `CMAKE_BUILD_TYPE=Release`. For
-multi-configuration generators, the profile applies only to Release; other
-configurations use the unprofiled defaults. Twain's tests and benchmark
-executables are disabled by default when included as a subdirectory; enable
-them with `TWAIN_BUILD_TESTS` and `TWAIN_BUILD_BENCHMARKS` if desired.
+Without that target or a generated profile header, including `<twain.hpp>`
+uses the default strategy costs.
 
-Automatic profiling requires Python 3 and an installed Google Benchmark
-package compatible with the selected compiler and runtime. It executes on the
-machine running CMake, collects five repetitions, and uses median wall-clock
-times. Configuration fails if profiling cannot run, including when
-cross-compiling. Set `TWAIN_AUTO_PROFILE=OFF` to use the unprofiled defaults
-instead. Including `<twain.hpp>` without the CMake target also uses those
-defaults: equal-length intervals use the specialized paths and unequal-length
-intervals use the bitwise fallback.
+## License
 
-The generated header defaults to `twain_profile.hpp` in Twain's build
-directory. Set `TWAIN_BENCHMARK_PROFILE` to another header path if needed;
-its parent directory must exist. CMake reuses the profile on subsequent
-configurations and regenerates it when tracked build inputs change. When
-changing the target CPU or workload, delete `CMakeFiles/twain-profile.stamp`
-in Twain's build directory and reconfigure to regenerate it.
-
-Profiling uses the Release toolchain and global CMake flags available at
-configuration time. It cannot inherit flags added later to individual
-application targets. Run CMake on the target machine with representative
-compiler flags and workload; never reuse a profile measured on a different
-build host without validating it.
-
-For applications not linking the CMake target, the generated header can be
-added to the include path and included **before** Twain:
-
-```cpp
-#include "twain_profile.hpp"
-#include <twain.hpp>
-```
-
-Use the same profile and include order in every translation unit, including
-precompiled headers. Types not represented by the profile retain the defaults.
-
-Each named duration measures its branch using one representative interval
-shape and scalar inputs. The five durations are a heuristic: interval bounds,
-input distributions, argument count, and compiler inlining can change the
-relative performance, and the current dispatch can select a branch that is
-not the fastest for a particular interval. Measure the actual application
-before relying on a profile.
-
-Workload includes the frequency and order of inputs matching each interval,
-as well as interval bounds and argument count. These affect, for example,
-whether the logical branch can skip the second interval and how well branches
-are predicted. A compile-time profile cannot automatically adapt when runtime
-inputs change. Profile candidates use the same reproducible sequence of 65,536
-samples, uniformly selecting one representative value from each of five
-regions: below both intervals, inside the lower interval, between intervals,
-inside the upper interval, and above both intervals. The sequence repeats in
-the timed loop; it does not guarantee a particular branch-misprediction rate.
-For different known workloads, measure representative inputs and pass the
-appropriate `benchmark` as the `R` template argument.
-
-### Compare profile dispatch with the default
-
-When benchmark executables are enabled, run the paired dispatch benchmarks
-after configuring and building a Release build, for example:
-
-```powershell
-cmake --build build\gcc
-.\build\gcc\twain_benchmarks.exe '--benchmark_filter=^twain/dispatch/' --benchmark_repetitions=5 --benchmark_report_aggregates_only=true --benchmark_enable_random_interleaving=true --benchmark_min_time=0.1s
-```
-
-Each `baseline`/`profile` pair uses identical inputs and interval bounds.
-These holdout bounds and the sampling seed differ from profile generation.
-The output label identifies the selected branch. The baseline uses the same
-fixed costs as `twain.hpp` without a profile. These are scalar microbenchmarks,
-not a guarantee of application performance; repeat measurements on a quiet target machine.
-To disable profile comparisons as well as automatic profiling, configure with
-`-DTWAIN_AUTO_PROFILE=OFF -DTWAIN_BENCHMARK_PROFILE=OFF`.
+Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+Commercial use is not permitted under these terms.

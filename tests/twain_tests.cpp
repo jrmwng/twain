@@ -46,7 +46,7 @@ namespace
         {
             byte const input = static_cast<byte>(value);
             unsigned const expected = (L0 <= input && input <= U0) || (L1 <= input && input <= U1);
-            EXPECT_EQ(test.template operator()<unsigned>(input), expected) << "input: " << value;
+            EXPECT_EQ(static_cast<unsigned>(test(input)), expected) << "input: " << value;
         }
     }
 
@@ -74,7 +74,7 @@ namespace
         for (auto value : values)
         {
             unsigned const expected = (L0 <= value && value <= U0) || (L1 <= value && value <= U1);
-            EXPECT_EQ(test.template operator()<unsigned>(value), expected) << "input: " << value;
+            EXPECT_EQ(static_cast<unsigned>(test(value)), expected) << "input: " << value;
         }
     }
 
@@ -99,7 +99,7 @@ namespace
         for (auto value : values)
         {
             unsigned const expected = (T{-2} <= value && value <= T{-1}) || (T{1} <= value && value <= T{2});
-            EXPECT_EQ(test.template operator()<unsigned>(value), expected) << "input: " << value;
+            EXPECT_EQ(static_cast<unsigned>(test(value)), expected) << "input: " << value;
         }
     }
 
@@ -113,8 +113,32 @@ namespace
     {
         constexpr jrmwng::twain::between<byte, 10, 12, 20, 25> test;
         constexpr std::array<byte, 5> values{9, 10, 13, 25, 26};
-        EXPECT_EQ(test.operator()<unsigned>(byte{9}, byte{10}, byte{13}, byte{25}, byte{26}), 0b01010u);
-        EXPECT_EQ(test.operator()<unsigned>(values), 0b01010u);
+        EXPECT_EQ(static_cast<unsigned>(test(byte{9}, byte{10}, byte{13}, byte{25}, byte{26})), 0b01010u);
+        EXPECT_EQ(static_cast<unsigned>(test(values)), 0b01010u);
+    }
+
+    TEST(Between, ConvertsDeferredResultsToMasks)
+    {
+        constexpr jrmwng::twain::between<int, 3, 5, 60, 63> test;
+        constexpr auto values = [] {
+            std::array<int, 64> result{};
+            for (std::size_t i = 0; i < result.size(); ++i)
+                result[i] = static_cast<int>(i);
+            return result;
+        }();
+        constexpr auto result = test(values);
+        static_assert(std::is_convertible_v<decltype(result), std::uint64_t>);
+        static_assert(!std::is_convertible_v<decltype(result), std::uint32_t>);
+        constexpr std::uint64_t mask = result;
+        static_assert(mask == UINT64_C(0xf000000000000038));
+        EXPECT_EQ(mask, UINT64_C(0xf000000000000038));
+
+        auto inputs = std::array{3, 6, 63};
+        auto const saved = test(inputs);
+        inputs[0] = 0;
+        EXPECT_EQ(static_cast<std::uint8_t>(saved), 0b101u);
+        EXPECT_EQ(static_cast<std::uint64_t>(saved), 0b101u);
+        EXPECT_EQ(static_cast<std::uint64_t>(test(inputs)), 0b100u);
     }
 
     template <jrmwng::twain::benchmark R, byte L0, byte U0, byte L1, byte U1>
@@ -125,9 +149,9 @@ namespace
         {
             byte const input = static_cast<byte>(value);
             unsigned const expected = (L0 <= input && input <= U0) || (L1 <= input && input <= U1);
-            EXPECT_EQ(test.template operator()<unsigned>(input), expected) << "input: " << value;
+            EXPECT_EQ(static_cast<unsigned>(test(input)), expected) << "input: " << value;
         }
-        EXPECT_EQ(test.template operator()<unsigned>(byte{L0}, byte{0}, byte{L1}), 0b101u);
+        EXPECT_EQ(static_cast<unsigned>(test(byte{L0}, byte{0}, byte{L1})), 0b101u);
     }
 
     TEST(Between, ForcedBenchmarkBranchesMatchScalar)
@@ -146,11 +170,11 @@ namespace
             observed_value{10}, observed_value{12}, observed_value{20}, observed_value{25}, logical> test;
 
         observed_value::comparisons = 0;
-        EXPECT_EQ(test.operator()<unsigned>(observed_value{11}), 1u);
+        EXPECT_EQ(static_cast<unsigned>(test(observed_value{11})), 1u);
         EXPECT_EQ(observed_value::comparisons, 2u);
 
         observed_value::comparisons = 0;
-        EXPECT_EQ(test.operator()<unsigned>(observed_value{21}), 1u);
+        EXPECT_EQ(static_cast<unsigned>(test(observed_value{21})), 1u);
         EXPECT_EQ(observed_value::comparisons, 4u);
     }
 
@@ -158,8 +182,8 @@ namespace
     {
         constexpr jrmwng::twain::between_inclusive<int, 3, 5, 10, 12> inclusive;
         constexpr jrmwng::twain::between_range<int, 3, 5, 10, 12> half_open;
-        EXPECT_EQ(inclusive.operator()<unsigned>(3, 5, 10, 12), 0b1111u);
-        EXPECT_EQ(half_open.operator()<unsigned>(3, 5, 10, 12), 0b0101u);
+        EXPECT_EQ(static_cast<unsigned>(inclusive(3, 5, 10, 12)), 0b1111u);
+        EXPECT_EQ(static_cast<unsigned>(half_open(3, 5, 10, 12)), 0b0101u);
     }
 
     TEST(Between, AliasesForwardExplicitBenchmark)
@@ -174,8 +198,8 @@ namespace
         static_assert(std::same_as<half_open, between<int, 3, 4, 10, 11, profile>>);
         static_assert(std::same_as<exclusive, between<int, 4, 4, 11, 11, profile>>);
 
-        EXPECT_EQ(inclusive{}.operator()<unsigned>(3, 5, 10, 12), 0b1111u);
-        EXPECT_EQ(half_open{}.operator()<unsigned>(3, 5, 10, 12), 0b0101u);
-        EXPECT_EQ(exclusive{}.operator()<unsigned>(3, 4, 10, 11), 0b1010u);
+        EXPECT_EQ(static_cast<unsigned>(inclusive{}(3, 5, 10, 12)), 0b1111u);
+        EXPECT_EQ(static_cast<unsigned>(half_open{}(3, 5, 10, 12)), 0b0101u);
+        EXPECT_EQ(static_cast<unsigned>(exclusive{}(3, 4, 10, 11)), 0b1010u);
     }
 }

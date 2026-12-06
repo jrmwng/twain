@@ -190,7 +190,7 @@ namespace
         }();
         for (auto value : samples)
         {
-            if (test.template operator()<unsigned>(value) != static_cast<unsigned>(scalar_test<T, Path, Holdout>(value)))
+            if (static_cast<unsigned>(test(value)) != static_cast<unsigned>(scalar_test<T, Path, Holdout>(value)))
             {
                 state.SkipWithError("dual interval result differs from scalar comparison");
                 return;
@@ -205,7 +205,7 @@ namespace
             // Keep the sampled load observable, including for floating-point inputs.
             benchmark::DoNotOptimize(index);
             auto value = values[index];
-            auto result = test.template operator()<unsigned>(value);
+            unsigned result = test(value);
             benchmark::DoNotOptimize(result);
             index = (index + 1) % count;
         }
@@ -303,7 +303,7 @@ namespace
         std::size_t index,
         std::index_sequence<Is...>)
     {
-        return test.template operator()<std::uint64_t>(samples[Is][index]...);
+        return test(samples[Is][index]...);
     }
 
     template <typename T, path Path, std::size_t N>
@@ -353,7 +353,7 @@ namespace
 
         for (auto const &values : batches)
         {
-            if (interval_test.template operator()<std::uint64_t>(values)
+            if (static_cast<std::uint64_t>(interval_test(values))
                 != scalar_results<T, Path>(values, indices))
             {
                 state.SkipWithError("contiguous multi-value result differs from scalar comparisons");
@@ -365,7 +365,7 @@ namespace
         for (auto _ : state)
         {
             benchmark::DoNotOptimize(index);
-            auto result = interval_test.template operator()<std::uint64_t>(batches[index]);
+            std::uint64_t result = interval_test(batches[index]);
             benchmark::DoNotOptimize(result);
             index = (index + 1) % batches.size();
         }
