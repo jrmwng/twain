@@ -239,16 +239,16 @@ namespace jrmwng::twain
             }
         };
 
-        template <typename Tuintmax, typename... Targs>
+        template <typename... Targs>
             requires((std::same_as<T, Targs> && ...))
-        constexpr Tuintmax operator() (Targs ... args) const noexcept
+        constexpr auto operator() (Targs ... args) const noexcept
         {
             return eval_t<std::index_sequence_for<Targs...>>{ {args...} };
         }
 
 
-        template <typename Tuintmax, std::size_t N>
-        constexpr Tuintmax operator() (std::array<T, N> const &args) const noexcept
+        template <std::size_t N>
+        constexpr auto operator() (std::array<T, N> const &args) const noexcept
         {
             return eval_t<std::make_index_sequence<N>>{args};
         }
